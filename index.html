@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>🔐 Credential Tester Pro</title>
+
+    <!-- React -->
+    <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <!-- Babel -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+    <!-- Tailwind -->
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="bg-gray-900">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function App() {
+            const [url, setUrl] = useState("");
+            const [creds, setCreds] = useState("");
+
+            const [status, setStatus] = useState({
+                running: false,
+                progress: 0,
+                total: 0,
+                current: "",
+                results: { success: 0, failed: 0, valid_credentials: [] },
+            });
+
+            const [sid, setSid] = useState(null);
+            const intervalRef = useRef(null);
+
+            // Crear session_id persistente
+            useEffect(() => {
+                let saved = localStorage.getItem("session_id");
+                if (!saved) {
+                    saved = "s_" + Date.now() + "_" + Math.random().toString(36).substring(2, 10);
+                    localStorage.setItem("session_id", saved);
+                }
+                setSid(saved);
+            }, []);
+
+            // Limpieza del intervalo al desmontar
+            useEffect(() => {
+                return () => {
+                    if (intervalRef.current) clearInterval(intervalRef.current);
+                };
+            }, []);
+
+            // DETENER PROCESO AUTOMÁTICAMENTE AL CERRAR
+            // ---- FIX REAL, AQUÍ ESTABA EL BUG ----
+            useEffect(() => {
+                if (!sid) return;
+
+                const handleBeforeUnload = () => {
+                    try {
+                        const json = JSON.stringify({ session_id: sid });
+                        const blob = new Blob([json], { type: "application/json" });
+                        navigator.sendBeacon("/api/stop", blob);
+                    } catch (err) {
+                        console.warn("Beacon error:", err);
+                    }
+                };
+
+                window.addEventListener("beforeunload", handleBeforeUnload);
+
+                return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+            }, [sid]);
+            // ---- FIN DEL FIX ----
+
+            const fetchStatus = async () => {
+                if (!sid) return;
+                try {
+                    const res = await fetch(`/api/status?session_id=${sid}`);
+                    const data = await res.json();
+                    setStatus(data);
+
+                    if (!data.running && intervalRef.current) {
+                        clearInterval(intervalRef.current);
+                        intervalRef.current = null;
+                    }
+                } catch (err) {
+                    console.error("Error status:", err);
+                }
+            };
+
+            const startTest = async () => {
+                if (!url.trim()) {
+                    alert("❗ Ingresa una URL válida");
+                    return;
+                }
+                if (!creds.trim()) {
+                    alert("❗ Ingresa credenciales");
+                    return;
+                }
+
+                const lines = creds.split("\n").filter(l => l.includes(":") && l.trim());
+
+                if (lines.length > 100) {
+                    alert("⛔ Máximo 100 credenciales");
+                    return;
+                }
+
+                try {
+                    const res = await fetch("/api/start", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            session_id: sid,
+                            target_url: url,
+                            credentials: creds,
+                        }),
+                    });
+
+                    if (!res.ok) {
+                        const err = await res.json();
+                        alert("Error: " + err.error);
+                        return;
+                    }
+
+                    intervalRef.current = setInterval(fetchStatus, 2000);
+                } catch (err) {
+                    alert("Error enviando petición: " + err.message);
+                }
+            };
+
+            const stopTest = async () => {
+                try {
+                    await fetch("/api/stop", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ session_id: sid }),
+                    });
+
+                    if (intervalRef.current) clearInterval(intervalRef.current);
+                } catch (err) {
+                    console.error("Stop error", err);
+                }
+            };
+
+            const clearLogs = async () => {
+                try {
+                    await fetch("/api/clear", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ session_id: sid }),
+                    });
+
+                    setStatus(prev => ({
+                        ...prev,
+                        logs: [],
+                        results: { success: 0, failed: 0, valid_credentials: [] },
+                    }));
+                } catch (err) {
+                    console.error("Clear error", err);
+                }
+            };
+
+            const pct = status.total ? ((status.progress / status.total) * 100).toFixed(1) : 0;
+
+            return (
+                <div className="min-h-screen p-6 flex justify-center items-start text-white">
+                    <div className="w-full max-w-4xl bg-gray-800 rounded-2xl shadow-2xl p-6">
+
+                        <h1 className="text-3xl font-bold text-center mb-4">
+                            🔐 Credential Tester Pro
+                        </h1>
+
+                        <div className="mb-4">
+                            <label className="block mb-1 text-gray-300">🌐 URL objetivo:</label>
+                            <input
+                                className="w-full p-3 rounded bg-gray-700 border border-gray-600"
+                                placeholder="https://example.com/login"
+                                value={url}
+                                onChange={e => setUrl(e.target.value)}
+                                disabled={status.running}
+                            />
+                        </div>
+
+                        <div className="mb-4">
+                            <label className="block mb-1 text-gray-300">
+                                🔑 Credenciales (formato: email:password, máx 100)
+                            </label>
+                            <textarea
+                                className="w-full h-40 p-3 rounded bg-gray-700 border border-gray-600 font-mono"
+                                value={creds}
+                                onChange={e => setCreds(e.target.value)}
+                                disabled={status.running}
+                            ></textarea>
+                        </div>
+
+                        <div className="flex gap-3 mb-6">
+                            <button
+                                onClick={startTest}
+                                className="flex-1 bg-green-600 hover:bg-green-700 p-3 rounded"
+                                disabled={status.running}
+                            >
+                                ▶️ Iniciar
+                            </button>
+
+                            <button
+                                onClick={stopTest}
+                                className="flex-1 bg-red-600 hover:bg-red-700 p-3 rounded"
+                                disabled={!status.running}
+                            >
+                                ⏹ Detener
+                            </button>
+
+                            <button
+                                onClick={clearLogs}
+                                className="flex-1 bg-gray-600 hover:bg-gray-700 p-3 rounded"
+                            >
+                                🗑 Limpiar
+                            </button>
+                        </div>
+
+                        <div className="bg-gray-700 p-4 rounded mb-6">
+                            <p><strong>Estado:</strong> {status.running ? "🟢 Corriendo" : "🔴 Detenido"}</p>
+                            <p><strong>Progreso:</strong> {status.progress}/{status.total}</p>
+                            <p><strong>Actual:</strong> {status.current || "-"}</p>
+                            <p><strong>Éxitos:</strong> {status.results.success}</p>
+                            <p><strong>Fallidos:</strong> {status.results.failed}</p>
+
+                            <div className="w-full bg-gray-900 h-6 rounded mt-3 overflow-hidden">
+                                <div className="bg-blue-500 h-full text-center text-xs p-1"
+                                     style={{ width: pct + "%" }}>
+                                    {pct}%
+                                </div>
+                            </div>
+                        </div>
+
+
+                        {status.results.valid_credentials.length > 0 && (
+                            <div className="bg-green-900 p-4 rounded">
+                                <h2 className="font-bold text-lg mb-3">
+                                    Credenciales Válidas ({status.results.valid_credentials.length})
+                                </h2>
+
+                                {status.results.valid_credentials.map((c, i) => (
+                                    <div key={i}
+                                         className="bg-gray-800 p-2 mb-2 rounded font-mono text-sm">
+                                        🔓 {c.username}:{c.password}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        ReactDOM.render(<App />, document.getElementById("root"));
+    </script>
+</body>
+</html>
